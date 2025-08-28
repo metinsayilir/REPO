@@ -1,0 +1,48 @@
+ADC 12-bit Değer Sınırlama Problemi - Çözüm Rehberi
+==================================================
+
+PROBLEM: ADC 12-bit çözünürlükte (0-4095) olmasına rağmen maksimum 3055 değeri okuyor.
+
+OLASI NEDENLER VE ÇÖZÜMLER:
+
+1. VREF+ VOLTAJI PROBLEMİ (EN MUHTEMEL):
+   - STM32F4'te VREF+ pini AVDD'ye bağlı olabilir
+   - AVDD = 3.3V ise teorik maksimum 4095 olmalı
+   - Eğer AVDD < 3.3V ise maksimum değer düşer
+   
+   Kontrol edilecek:
+   - AVDD voltajını multimetre ile ölç
+   - VREF+ pinini kontrol et (eğer ayrı pin varsa)
+   - 3055/4095 = 0.746 → VREF yaklaşık 2.46V olabilir
+
+2. POTANSİYOMETRE BAĞLANTISI:
+   - Pot'un üst ucunun 3.3V'a değil daha düşük voltaja bağlı olması
+   - Pot'un orta ucunu PA0'a, alt ucunu GND'e, üst ucunu 3.3V'a bağla
+   
+3. ADC KALİBRASYON:
+   - STM32F4'te ADC kalibrasyonu gerekebilir
+   - HAL_ADCEx_Calibration_Start() kullan
+
+4. ÖRNEKLEME ZAMANI:
+   - Yüksek empedanslı kaynaklar için daha uzun sampling time
+   - 480 cycles kullanıldı (kod güncellendi)
+
+5. POWER SUPPLY PROBLEMİ:
+   - MCU'ya gelen güç kaynağı 3.3V'tan düşük olabilir
+   - USB ile besleniyorsa voltaj düşebilir
+
+TEST ADIMLARI:
+1. Multimetre ile AVDD/VDD voltajını ölç
+2. Pot'un üst ucundaki voltajı ölç
+3. PA0 pinindeki voltajı pot'u max pozisyona getirip ölç
+4. UART çıktısında ADC değeri ve hesaplanan voltajı gözlemle
+
+BEKLENEN SONUÇ:
+- Pot max pozisyonda: ADC ≈ 4095, Voltage ≈ 3.3V
+- Pot min pozisyonda: ADC ≈ 0, Voltage ≈ 0V
+
+EKLENEN ÖZELLIKLER:
+- UART üzerinden ADC değeri ve voltaj çıktısı
+- Daha uzun sampling time
+- GPIO açık konfigürasyonu
+- HAL_Delay() ile stabil okuma
