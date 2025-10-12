@@ -49,11 +49,16 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-uint8_t bemfA, bemfB, bemfC; // We will read back EMF with digital output
+uint16_t bemfA, bemfB, bemfC; // ADC values for BEMF
+uint16_t neutral_voltage = 2048; // Virtual neutral point (Vcc/2 for 12-bit ADC)
 uint16_t step = 0, duty, pot;
 uint32_t lastcommutation_time = 0;
 uint8_t startup_complete = 0;
 uint32_t startup_step_time = 100; // Initial startup delay
+uint16_t zero_cross_threshold = 50; // Threshold for zero crossing detection
+uint8_t zero_cross_detected = 0;
+uint32_t last_zero_cross_time = 0;
+uint32_t commutation_delay = 0; // Delay after zero cross before commutation
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -67,7 +72,9 @@ uint32_t startup_step_time = 100; // Initial startup delay
 
 void Commutation();
 void StartupSequence();
-
+void ReadBEMF();
+uint8_t CheckZeroCrossing();
+void CalculateCommutationDelay();
 
 uint8_t AH_BL();
 uint8_t AH_CL();
@@ -77,7 +84,8 @@ uint8_t CH_AL();
 uint8_t CH_BL();
 
 uint16_t map(uint16_t data, uint16_t In_min, uint16_t In_max, uint16_t Out_min, uint16_t Out_max);
-uint16_t ADC_Read();
+uint16_t ADC_Read(uint32_t channel);
+uint16_t ADC_ReadPot();
 /* USER CODE END PD */
 
 /* Private macro -------------------------------------------------------------*/
@@ -106,76 +114,108 @@ static void MX_ADC1_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
+// Zero-crossing detection using ADC readings
+void ReadBEMF()
 {
-
-	uint32_t current_time = HAL_GetTick();
-
-	// Debounce protection - prevent rapid commutations
-	if(current_time - lastcommutation_time < 5)
-		return;
-
-	// Only process BEMF during normal operation, not startup
-	if(!startup_complete)
-		return;
-
-	bemfA = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_9);		//	Read Bemf Phase A
-	bemfB = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_8);		//	Read Bemf Phase B
-	bemfC = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_7);		//	Read Bemf Phase C
-
-	// BEMF sensing for commutation - detect zero crossing of floating phase
-	switch(step)
-	{
-		case 1: // AH_BL active, phase C floating - wait for C rising
-			if(bemfC == 1 && GPIO_Pin == GPIO_PIN_7)
-			{
-				step = 2;
-				lastcommutation_time = current_time;
-			}
-			break;
-			
-		case 2: // AH_CL active, phase B floating - wait for B falling
-			if(bemfB == 0 && GPIO_Pin == GPIO_PIN_8)
-			{
-				step = 3;
-				lastcommutation_time = current_time;
-			}
-			break;
-			
-		case 3: // BH_CL active, phase A floating - wait for A rising
-			if(bemfA == 1 && GPIO_Pin == GPIO_PIN_9)
-			{
-				step = 4;
-				lastcommutation_time = current_time;
-			}
-			break;
-			
-		case 4: // BH_AL active, phase C floating - wait for C falling
-			if(bemfC == 0 && GPIO_Pin == GPIO_PIN_7)
-			{
-				step = 5;
-				lastcommutation_time = current_time;
-			}
-			break;
-			
-		case 5: // CH_AL active, phase B floating - wait for B rising
-			if(bemfB == 1 && GPIO_Pin == GPIO_PIN_8)
-			{
-				step = 6;
-				lastcommutation_time = current_time;
-			}
-			break;
-			
-		case 6: // CH_BL active, phase A floating - wait for A falling
-			if(bemfA == 0 && GPIO_Pin == GPIO_PIN_9)
-			{
-				step = 1;
-				lastcommutation_time = current_time;
-			}
-			break;
-	}
+    // Read BEMF from ADC channels (you need to configure these)
+    bemfA = ADC_Read(ADC_CHANNEL_4); // PA4 for Phase A BEMF
+    bemfB = ADC_Read(ADC_CHANNEL_5); // PA5 for Phase B BEMF  
+    bemfC = ADC_Read(ADC_CHANNEL_6); // PA6 for Phase C BEMF
 }
 
+uint8_t CheckZeroCrossing()
+{
+    uint32_t current_time = HAL_GetTick();
+    static uint16_t previous_bemf = 0;
+    uint16_t current_bemf = 0;
+    uint8_t zero_cross = 0;
+    
+    // Select the floating phase based on current step
+    switch(step)
+    {
+        case 1: // Phase C floating (AH_BL)
+            current_bemf = bemfC;
+            // Detect rising zero crossing (BEMF crosses neutral going up)
+            if(previous_bemf < (neutral_voltage - zero_cross_threshold) && 
+               current_bemf > (neutral_voltage + zero_cross_threshold))
+            {
+                zero_cross = 1;
+            }
+            break;
+            
+        case 2: // Phase B floating (AH_CL)
+            current_bemf = bemfB;
+            // Detect falling zero crossing
+            if(previous_bemf > (neutral_voltage + zero_cross_threshold) && 
+               current_bemf < (neutral_voltage - zero_cross_threshold))
+            {
+                zero_cross = 1;
+            }
+            break;
+            
+        case 3: // Phase A floating (BH_CL)
+            current_bemf = bemfA;
+            // Detect rising zero crossing
+            if(previous_bemf < (neutral_voltage - zero_cross_threshold) && 
+               current_bemf > (neutral_voltage + zero_cross_threshold))
+            {
+                zero_cross = 1;
+            }
+            break;
+            
+        case 4: // Phase C floating (BH_AL)
+            current_bemf = bemfC;
+            // Detect falling zero crossing
+            if(previous_bemf > (neutral_voltage + zero_cross_threshold) && 
+               current_bemf < (neutral_voltage - zero_cross_threshold))
+            {
+                zero_cross = 1;
+            }
+            break;
+            
+        case 5: // Phase B floating (CH_AL)
+            current_bemf = bemfB;
+            // Detect rising zero crossing
+            if(previous_bemf < (neutral_voltage - zero_cross_threshold) && 
+               current_bemf > (neutral_voltage + zero_cross_threshold))
+            {
+                zero_cross = 1;
+            }
+            break;
+            
+        case 6: // Phase A floating (CH_BL)
+            current_bemf = bemfA;
+            // Detect falling zero crossing
+            if(previous_bemf > (neutral_voltage + zero_cross_threshold) && 
+               current_bemf < (neutral_voltage - zero_cross_threshold))
+            {
+                zero_cross = 1;
+            }
+            break;
+    }
+    
+    previous_bemf = current_bemf;
+    
+    if(zero_cross)
+    {
+        last_zero_cross_time = current_time;
+        CalculateCommutationDelay();
+    }
+    
+    return zero_cross;
+}
+
+void CalculateCommutationDelay()
+{
+    // Calculate 30-degree delay (electrical)
+    // This is typically 1/6 of the time between zero crossings
+    uint32_t time_since_last_commutation = HAL_GetTick() - lastcommutation_time;
+    commutation_delay = time_since_last_commutation / 6;
+    
+    // Minimum and maximum delay limits
+    if(commutation_delay < 1) commutation_delay = 1;
+    if(commutation_delay > 50) commutation_delay = 50;
+}
 
 /* USER CODE END 0 */
 
@@ -226,7 +266,7 @@ int main(void)
 
     /* USER CODE BEGIN 3 */
 
- 	  ADC_Read();
+ 	  pot = ADC_ReadPot(); // Read potentiometer
 	  duty = map(pot, 0, 4095, 0, 999);
 
 	  if(pot >= 100 && !startup_complete)
@@ -237,7 +277,24 @@ int main(void)
 	  }
 	  else if(pot >= 100 && startup_complete)
 	  {
-		  Commutation();
+		  // Read BEMF values
+		  ReadBEMF();
+		  
+		  // Check for zero crossing and commutate if needed
+		  if(CheckZeroCrossing() && zero_cross_detected == 0)
+		  {
+			  zero_cross_detected = 1;
+		  }
+		  
+		  // Commutate after delay from zero crossing
+		  if(zero_cross_detected && (HAL_GetTick() - last_zero_cross_time) >= commutation_delay)
+		  {
+			  step++;
+			  if(step > 6) step = 1;
+			  Commutation();
+			  lastcommutation_time = HAL_GetTick();
+			  zero_cross_detected = 0;
+		  }
 	  }
 	  else
 	  {
@@ -247,9 +304,10 @@ int main(void)
 		  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_3, 0);
 		  HAL_GPIO_WritePin(GPIOC, GPIO_PIN_13 | GPIO_PIN_14 | GPIO_PIN_15, 0);
 		  startup_complete = 0;
+		  zero_cross_detected = 0;
 	  }
 
-	  HAL_Delay(10); // Small delay to prevent overwhelming the system
+	  HAL_Delay(1); // Small delay for ADC stability
 
   }
   /* USER CODE END 3 */
@@ -631,14 +689,58 @@ uint8_t CH_BL()	// Phase A Floating - Step 6
 }
 
 
-uint16_t ADC_Read()
+uint16_t ADC_Read(uint32_t channel)
 {
-	HAL_ADC_Start(&hadc1);
-	HAL_ADC_PollForConversion(&hadc1, 50);
-	pot = HAL_ADC_GetValue(&hadc1);
-	HAL_ADC_Stop(&hadc1);
+    ADC_ChannelConfTypeDef sConfig = {0};
+    uint16_t adc_value = 0;
+    
+    // Configure the channel
+    sConfig.Channel = channel;
+    sConfig.Rank = ADC_REGULAR_RANK_1;
+    sConfig.SamplingTime = ADC_SAMPLETIME_7CYCLES_5; // Slower sampling for better accuracy
+    
+    if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
+    {
+        Error_Handler();
+    }
+    
+    // Start conversion
+    HAL_ADC_Start(&hadc1);
+    HAL_ADC_PollForConversion(&hadc1, 100);
+    adc_value = HAL_ADC_GetValue(&hadc1);
+    HAL_ADC_Stop(&hadc1);
+    
+    return adc_value;
+}
 
-	return pot;
+uint16_t ADC_ReadPot()
+{
+    // Read potentiometer from original channel
+    HAL_ADC_Start(&hadc1);
+    HAL_ADC_PollForConversion(&hadc1, 50);
+    pot = HAL_ADC_GetValue(&hadc1);
+    HAL_ADC_Stop(&hadc1);
+    
+    return pot;
+}
+
+// Simple moving average filter for BEMF noise reduction
+uint16_t FilterBEMF(uint16_t new_value, uint16_t *filter_buffer, uint8_t buffer_size)
+{
+    static uint8_t buffer_index = 0;
+    uint32_t sum = 0;
+    
+    // Add new value to circular buffer
+    filter_buffer[buffer_index] = new_value;
+    buffer_index = (buffer_index + 1) % buffer_size;
+    
+    // Calculate average
+    for(uint8_t i = 0; i < buffer_size; i++)
+    {
+        sum += filter_buffer[i];
+    }
+    
+    return (uint16_t)(sum / buffer_size);
 }
 
 
